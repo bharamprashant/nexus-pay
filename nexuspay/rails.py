@@ -1,0 +1,64 @@
+"""Payment methods (rails) and their behaviour. Timings follow public scheme rules; failure rates are synthetic."""
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, time
+
+CUTOFF = time(15, 0)          # standard bank-transfer cut-off (synthetic, typical Swedish value)
+CREDIT_TIME = time(12, 0)     # next-banking-day credit time for batch transfers
+
+
+@dataclass(frozen=True)
+class Rail:
+    code: str
+    name: str
+    countries: tuple
+    directions: tuple          # "deposit", "withdrawal"
+    instant: bool
+    comparable_to: str         # plain-language note for readers
+    failure_rates: dict = field(default_factory=dict)  # reason -> probability per attempt
+    needs_mandate: bool = False
+    fallback: str | None = None
+
+
+RAILS = {
+    "swish": Rail("swish", "Swish", ("SE",), ("deposit",), True, "Sweden's mobile instant payment",
+                  {"customer_cancelled": 0.02, "timeout": 0.01}),
+    "paybybank": Rail("paybybank", "Pay by bank (open banking)", ("SE", "DE"), ("deposit",), True,
+                      "customer logs in to their bank and approves", {"customer_cancelled": 0.04, "bank_unavailable": 0.01}),
+    "bankgiro_transfer": Rail("bankgiro_transfer", "Bank transfer (SE)", ("SE",), ("deposit", "withdrawal"), False,
+                              "standard Swedish account transfer with cut-off", {"wrong_reference": 0.01, "account_closed": 0.003}),
+    "rix_inst": Rail("rix_inst", "Instant transfer (SE, RIX-INST)", ("SE",), ("withdrawal",), True,
+                     "Swedish instant credit transfer", {"timeout": 0.05, "bank_unavailable": 0.03, "account_closed": 0.003},
+                     fallback="bankgiro_transfer"),
+    "autogiro": Rail("autogiro", "Autogiro (direct debit)", ("SE",), ("deposit",), False,
+                     "Swedish direct debit on a signed mandate", {"insufficient_funds": 0.03, "mandate_revoked": 0.005},
+                     needs_mandate=True),
+    "sepa_instant": Rail("sepa_instant", "SEPA Instant", ("DE",), ("deposit", "withdrawal"), True,
+                         "euro instant transfer, under 10 seconds, 24/7", {"timeout": 0.05, "bank_unavailable": 0.03, "account_closed": 0.003},
+                         fallback="sepa_ct"),
+    "sepa_ct": Rail("sepa_ct", "SEPA Credit Transfer", ("DE",), ("deposit", "withdrawal"), False,
+                    "standard euro transfer, next banking day", {"account_closed": 0.003}),
+    "sepa_dd": Rail("sepa_dd", "SEPA Direct Debit", ("DE",), ("deposit",), False,
+                    "euro direct debit on a signed mandate", {"insufficient_funds": 0.03, "mandate_revoked": 0.005},
+                    needs_mandate=True),
+}
+
+TECHNICAL = {"timeout", "bank_unavailable"}      # retryable only after status is confirmed
+FINAL = {"customer_cancelled", "wrong_reference", "account_closed", "insufficient_funds", "mandate_revoked"}
+
+
+def next_banking_day(d: datetime) -> datetime:
+    d = d + timedelta(days=1)
+    while d.weekday() >= 5:
+        d += timedelta(days=1)
+    return d
+
+
+def funds_available_at(rail: Rail, initiated: datetime) -> datetime:
+    """When money is usable: seconds for instant rails, next banking day 12:00 (or later) for batch rails."""
+    if rail.instant:
+        return initiated + timedelta(seconds=5)
+    day = initiated
+    if initiated.weekday() >= 5 or initiated.time() >= CUTOFF:
+        day = next_banking_day(day)
+    credit = next_banking_day(day).replace(hour=CREDIT_TIME.hour, minute=0, second=0, microsecond=0)
+    return credit

@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nexus Pay: deposits and withdrawals</title>
+<style>
+  :root { --ink:#1b2430; --muted:#5b6675; --line:#e3e7ec; --navy:#1f3864; --ok:#1e7a46; --warn:#a35b00; --bad:#b3261e; --bg:#f6f8fa; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg); }
+  header { background:var(--navy); color:#fff; padding:22px 28px; }
+  header h1 { margin:0; font-size:22px; }
+  header p { margin:4px 0 0; opacity:.85; max-width:860px; }
+  main { max-width:1120px; margin:0 auto; padding:22px 20px 60px; }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; }
+  .tile { background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .tile b { display:block; font-size:26px; color:var(--navy); }
+  .tile span { color:var(--muted); font-size:13px; }
+  section { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px 18px; margin-top:18px; }
+  h2 { font-size:17px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 12px; font-size:13px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.03em; }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .pill { padding:2px 8px; border-radius:99px; font-size:12px; }
+  .ok { background:#e3f4ea; color:var(--ok); } .warn { background:#fdf0dd; color:var(--warn); } .bad { background:#fbe5e3; color:var(--bad); }
+  button { background:var(--navy); color:#fff; border:0; border-radius:7px; padding:7px 12px; cursor:pointer; font:inherit; font-size:13px; }
+  button.link { background:none; color:var(--navy); padding:0; text-decoration:underline; }
+  ol.steps { margin:8px 0 0; padding-left:20px; } ol.steps li { margin:3px 0; }
+  .muted { color:var(--muted); font-size:13px; }
+  footer { color:var(--muted); font-size:12px; margin-top:26px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Nexus Pay</h1>
+  <p>How money gets in and out of a Nordic investment account: Swish, pay by bank, bank transfers with cut-offs, Autogiro and SEPA, with safe withdrawals and daily reconciliation. Synthetic customers and payments only.</p>
+</header>
+<main>
+  <div class="tiles" id="tiles"></div>
+
+  <section>
+    <h2>Success rate and time to money, by payment method</h2>
+    <p class="sub" id="note"></p>
+    <table><thead><tr><th>Direction</th><th>Method</th><th>Country</th><th class="num">Payments</th><th class="num">Success</th><th class="num">Stopped by checks</th><th class="num">Held</th><th class="num">Median time to money</th></tr></thead><tbody id="rails"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Why payments failed or were stopped</h2>
+    <p class="sub">Payment failures are problems on the rail. Check blocks are our own safety rules working.</p>
+    <table><thead><tr><th>Reason</th><th>Kind</th><th class="num">Count</th><th>What it means</th></tr></thead><tbody id="reasons"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Daily reconciliation</h2>
+    <p class="sub">Our ledger against the bank statement, line by line.</p>
+    <div id="recon"></div>
+  </section>
+
+  <section>
+    <h2>Withdrawals waiting for approval</h2>
+    <p class="sub">Over the limit, or the payee name was only a close match. Funds stay reserved until a second person decides.</p>
+    <table><thead><tr><th>Payment</th><th>Method</th><th class="num">Amount</th><th>Reason</th><th></th></tr></thead><tbody id="held"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Explain a payment</h2>
+    <p class="sub">Built only from the event log; every step cites its event number.</p>
+    <div id="explain" class="muted">Pick a payment from the tables above.</div>
+  </section>
+
+  <footer>Audit chain: <span id="audit"></span> · <a href="/docs">API</a> · Synthetic data, public scheme rules, no real customers or banks.</footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const get = u => fetch(u).then(r => r.json());
+const fmt = n => n == null ? "–" : n.toLocaleString("en-GB");
+const cls = r => r == null ? "" : r >= 97 ? "ok" : r >= 90 ? "warn" : "bad";
+
+async function load() {
+  const [m, rc, held, au] = await Promise.all([get("/v1/metrics"), get("/v1/reconciliation"),
+    get("/v1/payments?status=held_for_approval&limit=20"), get("/v1/audit/verify")]);
+  const s = m.safety;
+  $("tiles").innerHTML = [
+    [m.success_rate + "%", "payments completed (of those sent to a rail)"],
+    [fmt(m.payments), "payments simulated"],
+    [s.retries_withheld_to_avoid_double_payment, "retries withheld: bank had already paid"],
+    [s.held_for_approval, "withdrawals held for approval"],
+    [rc.break_count, "reconciliation breaks to investigate"],
+  ].map(([b, t]) => `<div class="tile"><b>${b}</b><span>${t}</span></div>`).join("");
+  $("note").textContent = m.success_rate_note;
+  $("rails").innerHTML = m.by_rail.map(r => `<tr><td>${r.direction}</td><td>${r.rail_name}</td><td>${r.country}</td>
+    <td class="num">${fmt(r.payments)}</td><td class="num"><span class="pill ${cls(r.success_rate)}">${r.success_rate ?? "–"}%</span></td>
+    <td class="num">${r.blocked_by_checks}</td><td class="num">${r.held_for_approval}</td><td class="num">${r.median_time_to_funds ?? "–"}</td></tr>`).join("");
+  $("reasons").innerHTML = m.failure_reasons.map(r => `<tr><td>${r.reason}</td>
+    <td><span class="pill ${r.kind === "payment_failure" ? "bad" : "warn"}">${r.kind === "payment_failure" ? "payment failure" : "our check"}</span></td>
+    <td class="num">${r.count}</td><td>${r.meaning}</td></tr>`).join("");
+  $("recon").innerHTML = `<p>${fmt(rc.matched)} of ${fmt(rc.ledger_lines)} ledger lines match the bank statement.
+    ${rc.break_count} breaks: ${rc.breaks.filter(b => b.type === "amount_mismatch").length} amount mismatches,
+    ${rc.breaks.filter(b => b.type === "missing_on_bank_statement").length} not yet on the statement.</p>
+    <table><thead><tr><th>Payment</th><th>Break</th><th class="num">Ledger</th><th class="num">Bank</th></tr></thead><tbody>
+    ${rc.breaks.slice(0, 8).map(b => `<tr><td><button class="link" onclick="ex('${b.payment_id}')">${b.payment_id}</button></td><td>${b.type.replaceAll("_", " ")}</td>
+    <td class="num">${fmt(b.ledger)}</td><td class="num">${fmt(b.bank)}</td></tr>`).join("")}</tbody></table>`;
+  $("held").innerHTML = held.map(p => `<tr><td><button class="link" onclick="ex('${p.id}')">${p.id}</button></td><td>${p.rail}</td>
+    <td class="num">${fmt(p.amount)} ${p.currency}</td><td>${p.checks.verification_of_payee === "close_match" ? "close name match" : "over limit"}</td>
+    <td><button onclick="approve('${p.id}')">Approve</button></td></tr>`).join("") || `<tr><td colspan="5" class="muted">None waiting.</td></tr>`;
+  $("audit").textContent = au.ok ? `intact (${fmt(au.events)} events)` : `BROKEN at event ${au.broken_at}`;
+}
+async function ex(id) {
+  const x = await get(`/v1/payments/${id}/explain`);
+  $("explain").innerHTML = `<b>${id}</b> · ${x.payment.direction} · ${x.payment.status}
+    <ol class="steps">${x.steps.map(s => `<li>${s.text} <span class="muted">(event ${s.event})</span></li>`).join("")}</ol>
+    ${x.suggested_next_step ? `<p><b>Next step:</b> ${x.suggested_next_step}</p>` : ""}`;
+  $("explain").scrollIntoView({behavior: "smooth"});
+}
+async function approve(id) {
+  await fetch(`/v1/payments/${id}/approve?approver=demo-reviewer`, {method: "POST"});
+  await load(); ex(id);
+}
+load();
+</script>
+</body>
+</html>
