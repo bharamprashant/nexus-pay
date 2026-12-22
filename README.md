@@ -1,5 +1,7 @@
 # Nexus Pay
 
+**Live demo:** https://nexus-pay-gwjf.onrender.com (free server: the first load can take about 50 seconds) · API docs at /docs
+
 A deposits and withdrawals simulator for a Nordic investment platform. It shows how money gets into and out of a savings account across Swedish and German payment methods, and how to keep that safe: no payment to the wrong account, no customer paid twice, and books that match the bank every day.
 
 All customers, accounts and payments are synthetic. Scheme timings follow public rules; failure rates are invented for the demo.
