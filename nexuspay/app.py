@@ -1,6 +1,7 @@
 """HTTP API and dashboard. Run: uvicorn nexuspay.app:app"""
 from __future__ import annotations
 
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -15,11 +16,15 @@ from .rails import RAILS
 app = FastAPI(title="Nexus Pay", version="0.1.0",
               description="Deposits and withdrawals simulator for a Nordic investment platform. Synthetic data only.")
 STATE = {"engine": None}
+LOCK = threading.Lock()
 
 
 def engine() -> Engine:
-    if STATE["engine"] is None:
-        reset(seed=7)
+    with LOCK:
+        if STATE["engine"] is None:
+            e = Engine(7)
+            simulate(e, 300, 10)
+            STATE["engine"] = e
     return STATE["engine"]
 
 
@@ -28,8 +33,10 @@ def reset(seed: int = 7, customers: int = 300, days: int = 10):
     if not (1 <= customers <= 2000 and 1 <= days <= 30):
         raise HTTPException(400, "customers 1-2000, days 1-30")
     e = Engine(seed)
-    STATE["engine"] = e
-    return simulate(e, customers, days)
+    result = simulate(e, customers, days)     # build fully before swapping in, so readers never see half a run
+    with LOCK:
+        STATE["engine"] = e
+    return result
 
 
 @app.get("/v1/rails")
