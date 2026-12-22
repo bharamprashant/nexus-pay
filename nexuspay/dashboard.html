@@ -35,7 +35,7 @@
 <body>
 <header>
   <h1>Nexus Pay</h1>
-  <p>How money gets in and out of a Nordic investment account: Swish, pay by bank, bank transfers with cut-offs, Autogiro and SEPA, with safe withdrawals and daily reconciliation. Synthetic customers and payments only.</p>
+  <p>How money gets in and out of a Nordic investment account: Sweden, Norway, Denmark, Finland and Germany: Swish, Vipps MobilePay, pay by bank, bank transfers with cut-offs, Autogiro and SEPA, with safe withdrawals and daily reconciliation. Synthetic customers and payments only.</p>
 </header>
 <main>
   <div class="tiles" id="tiles"></div>
@@ -44,6 +44,19 @@
     <h2>Success rate and time to money, by payment method</h2>
     <p class="sub" id="note"></p>
     <table><thead><tr><th>Direction</th><th>Method</th><th>Country</th><th class="num">Payments</th><th class="num">Success</th><th class="num">Stopped by checks</th><th class="num">Held</th><th class="num">Median time to money</th></tr></thead><tbody id="rails"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Payment partner health</h2>
+    <p class="sub">Technical success over each method's last 50 attempts. Degraded or alert means the on-call team checks the partner.</p>
+    <div id="health" class="tiles"></div>
+  </section>
+
+  <section>
+    <h2>Experiment: <span id="xname"></span></h2>
+    <p class="sub" id="xhyp"></p>
+    <table><thead><tr><th>Arm</th><th class="num">Visits</th><th class="num">Completed</th><th class="num">Conversion</th><th class="num">Instant share</th><th class="num">Median time to money</th></tr></thead><tbody id="xarms"></tbody></table>
+    <p id="xdec"></p>
   </section>
 
   <section>
@@ -79,8 +92,15 @@ const fmt = n => n == null ? "–" : n.toLocaleString("en-GB");
 const cls = r => r == null ? "" : r >= 97 ? "ok" : r >= 90 ? "warn" : "bad";
 
 async function load() {
-  const [m, rc, held, au] = await Promise.all([get("/v1/metrics"), get("/v1/reconciliation"),
-    get("/v1/payments?status=held_for_approval&limit=20"), get("/v1/audit/verify")]);
+  const [m, rc, held, au, hl, x] = await Promise.all([get("/v1/metrics"), get("/v1/reconciliation"),
+    get("/v1/payments?status=held_for_approval&limit=20"), get("/v1/audit/verify"), get("/v1/health"), get("/v1/experiments")]);
+  $("health").innerHTML = hl.map(h => `<div class="tile"><b style="font-size:18px">${h.success_rate}%</b>
+    <span>${h.rail_name}</span><br><span class="pill ${h.status === "ok" ? "ok" : h.status === "degraded" ? "warn" : "bad"}">${h.status}</span></div>`).join("");
+  $("xname").textContent = x.name; $("xhyp").textContent = `${x.hypothesis} Assignment ${x.assignment}. ${x.note}`;
+  $("xarms").innerHTML = ["A", "B"].map(k => { const a = x.arms[k]; return `<tr><td>${k === "A" ? "A: current page" : "B: Swish first"}</td>
+    <td class="num">${fmt(a.visits)}</td><td class="num">${fmt(a.completed)}</td><td class="num">${a.conversion}%</td>
+    <td class="num">${a.share_instant}%</td><td class="num">${a.median_time_to_money}</td></tr>`; }).join("");
+  $("xdec").innerHTML = `<b>p-value ${x.p_value}</b> · Decision: <b>${x.decision}</b>`;
   const s = m.safety;
   $("tiles").innerHTML = [
     [m.success_rate + "%", "payments completed (of those sent to a rail)"],
@@ -103,7 +123,7 @@ async function load() {
     ${rc.breaks.slice(0, 8).map(b => `<tr><td><button class="link" onclick="ex('${b.payment_id}')">${b.payment_id}</button></td><td>${b.type.replaceAll("_", " ")}</td>
     <td class="num">${fmt(b.ledger)}</td><td class="num">${fmt(b.bank)}</td></tr>`).join("")}</tbody></table>`;
   $("held").innerHTML = held.map(p => `<tr><td><button class="link" onclick="ex('${p.id}')">${p.id}</button></td><td>${p.rail}</td>
-    <td class="num">${fmt(p.amount)} ${p.currency}</td><td>${p.checks.verification_of_payee === "close_match" ? "close name match" : "over limit"}</td>
+    <td class="num">${fmt(p.amount)} ${p.currency}</td><td>${p.amount > ({SEK:60000,EUR:5500,NOK:60000,DKK:40000})[p.currency] ? "over limit" : p.checks.verification_of_payee === "close_match" ? "close name match" : "fast in-and-out (mule pattern)"}</td>
     <td><button onclick="approve('${p.id}')">Approve</button></td></tr>`).join("") || `<tr><td colspan="5" class="muted">None waiting.</td></tr>`;
   $("audit").textContent = au.ok ? `intact (${fmt(au.events)} events)` : `BROKEN at event ${au.broken_at}`;
 }

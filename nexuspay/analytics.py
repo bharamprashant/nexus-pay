@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
+from math import erf, sqrt
 from statistics import median
 
 from .engine import Engine
@@ -31,6 +32,10 @@ REASON_TEXT = {
     "insufficient_settled_cash": "the customer did not have enough settled cash",
     "retries_exhausted": "all retries and the fallback route failed",
 }
+
+
+HOLD_TEXT = {"over_limit": "amount over the limit", "close_name_match": "the name was only a close match",
+             "rapid_in_out": "most of a fresh deposit is leaving within 24 hours, a common money-mule pattern"}
 
 
 def reconcile(e: Engine) -> dict:
@@ -125,7 +130,7 @@ def explain(e: Engine, payment_id: str) -> dict:
         elif k == "fallback":
             txt = f"Switched to the fallback route {RAILS[d['to_rail']].name}."
         elif k == "held_for_approval":
-            txt = "Held for a second person's approval (" + ("amount over the limit" if d["reason"] == "over_limit" else "the name was only a close match") + ")."
+            txt = "Held for a second person's approval (" + HOLD_TEXT[d["reason"]] + ")."
         elif k == "approved":
             txt = f"Approved by {d['by']}."
         elif k == "completed":
@@ -154,24 +159,43 @@ def simulate(e: Engine, customers: int = 300, days: int = 10, start: datetime | 
     rng = e.rng
     made = []
     for i in range(customers):
-        country = "SE" if rng.random() < 0.7 else "DE"
+        country = rng.choices(["SE", "NO", "DK", "FI", "DE"], [40, 15, 15, 15, 15])[0]
         name = f"{rng.choice(FIRST)} {rng.choice(LAST)}"
-        acct = (f"SE{rng.randint(10**21, 10**22 - 1)}" if country == "SE" else f"DE{rng.randint(10**19, 10**20 - 1)}")
-        made.append(e.add_customer(name, country, acct, mandate=rng.random() < 0.6))
+        acct = f"{country}{rng.randint(10**15, 10**16 - 1)}"
+        c = e.add_customer(name, country, acct, mandate=rng.random() < 0.6)
+        c.variant = "B" if int(c.id[-1], 16) % 2 else "A"
+        made.append(c)
     se_in = ["swish"] * 5 + ["paybybank"] * 2 + ["bankgiro_transfer"] * 2 + ["autogiro"]
+    se_in_b = ["swish"] * 8 + ["paybybank"] + ["bankgiro_transfer"]      # variant B: Swish shown first
     de_in = ["sepa_instant"] * 4 + ["sepa_ct"] * 3 + ["paybybank"] * 2 + ["sepa_dd"]
+    fi_in = ["vipps_mobilepay"] * 4 + ["sepa_instant"] * 3 + ["paybybank"] * 2 + ["sepa_ct"]
+    nd_in = ["vipps_mobilepay"] * 6 + ["nordic_transfer"] * 4
+    menus = {"SE": se_in, "DE": de_in, "FI": fi_in, "NO": nd_in, "DK": nd_in}
+    out_rail = {"SE": ["rix_inst"], "DE": ["sepa_instant", "sepa_ct"], "FI": ["sepa_instant", "sepa_ct"],
+                "NO": ["nordic_instant"], "DK": ["nordic_instant"]}
+    amounts = {"SEK": [500, 1000, 2500, 5000, 10000, 25000], "NOK": [500, 1000, 2500, 5000, 10000, 25000],
+               "DKK": [300, 700, 1500, 3500, 7000, 15000], "EUR": [50, 100, 250, 500, 1000, 2500]}
     for day in range(days):
         for c in made:
             if rng.random() < 0.5:
                 at = start + timedelta(days=day, minutes=rng.randint(0, 15 * 60))
-                rail = rng.choice(se_in if c.country == "SE" else de_in)
+                in_test = c.country == "SE"
+                menu = se_in_b if (in_test and c.variant == "B") else menus[c.country]
+                # synthetic assumption: some visitors leave the deposit page before paying (fewer when the fast option is first)
+                abandon = 0.08 if (in_test and c.variant == "B") else 0.12
+                if rng.random() < abandon:
+                    if in_test:
+                        e.experiment.append({"variant": c.variant, "completed": False, "secs": None})
+                    continue
+                rail = rng.choice(menu)
                 if RAILS[rail].needs_mandate and not c.accounts[0].mandate and rng.random() < 0.9:
-                    rail = "bankgiro_transfer" if c.country == "SE" else "sepa_ct"   # most customers without a mandate pick a transfer
-                amt = rng.choice([500, 1000, 2500, 5000, 10000, 25000]) if c.country == "SE" else rng.choice([50, 100, 250, 500, 1000, 2500])
-                e.deposit(c.id, rail, amt, at)
+                    rail = {"SE": "bankgiro_transfer", "DE": "sepa_ct"}[c.country]
+                p = e.deposit(c.id, rail, rng.choice(amounts[c.currency]), at)
+                if in_test:
+                    e.experiment.append({"variant": c.variant, "completed": p.status == "completed", "secs": p.seconds_to_funds})
             if rng.random() < 0.15 and c.settled > 0:
                 at = start + timedelta(days=day, hours=rng.randint(8, 22))
-                rail = "rix_inst" if c.country == "SE" else rng.choice(["sepa_instant", "sepa_ct"])
+                rail = rng.choice(out_rail[c.country])
                 acct = c.accounts[0]
                 r = rng.random()
                 name, number = c.name, acct.number
@@ -182,5 +206,53 @@ def simulate(e: Engine, customers: int = 300, days: int = 10, start: datetime | 
                 elif r < 0.09:
                     name = name.replace("a", "e", 1)                   # typo: close match
                 amount = round(c.settled * rng.choice([0.2, 0.5, 1.0, 1.2]), 2)
+                if rng.random() < 0.05 and c.last_deposit_at:
+                    at = c.last_deposit_at + timedelta(hours=rng.randint(1, 6))      # fast in-and-out
+                    amount = round(min(c.settled, c.last_deposit_amount * 0.95), 2)
                 e.withdraw(c.id, rail, amount, number, name, at)
     return {"customers": len(made), "payments": len(e.payments)}
+
+
+def experiment(e: Engine) -> dict:
+    """A/B test on the Swedish deposit page: B shows Swish first. Two-proportion z-test on completed deposits."""
+    arms = {}
+    for v in ("A", "B"):
+        rows = [r for r in e.experiment if r["variant"] == v]
+        done = [r for r in rows if r["completed"]]
+        secs = [r["secs"] for r in done if r["secs"] is not None]
+        arms[v] = {"visits": len(rows), "completed": len(done),
+                   "conversion": round(100 * len(done) / len(rows), 1) if rows else None,
+                   "median_time_to_money": human(median(secs)) if secs else None,
+                   "share_instant": round(100 * sum(1 for x in secs if x < 60) / len(secs), 1) if secs else None}
+    a, b = arms["A"], arms["B"]
+    p_value = None
+    if a["visits"] and b["visits"]:
+        p1, p2 = a["completed"] / a["visits"], b["completed"] / b["visits"]
+        pool = (a["completed"] + b["completed"]) / (a["visits"] + b["visits"])
+        se = sqrt(pool * (1 - pool) * (1 / a["visits"] + 1 / b["visits"]))
+        if se:
+            z = (p2 - p1) / se
+            p_value = round(2 * (1 - 0.5 * (1 + erf(abs(z) / sqrt(2)))), 4)
+    decision = ("Roll out B" if p_value is not None and p_value < 0.05 and b["conversion"] > a["conversion"]
+                else "Keep testing" if p_value is not None else "Not enough data")
+    return {"name": "Swish first on the Swedish deposit page", "hypothesis":
+            "Showing the fastest method first lifts completed deposits and cuts time to money.",
+            "assignment": "by customer ID (stable 50/50 split)", "arms": arms, "p_value": p_value, "decision": decision,
+            "note": "Synthetic data with an assumed effect, to show the method, not a real result."}
+
+
+def health(e: Engine, window: int = 50) -> list[dict]:
+    """Per-rail technical success over the most recent attempts, with a simple alert level for the on-call team."""
+    by = defaultdict(list)
+    for ev in e.audit.events:
+        if ev["kind"] == "attempt":
+            # rail health counts technical failures only; customer-side outcomes (cancels, closed accounts) are not outages
+            by[ev["data"]["rail"]].append(ev["data"]["outcome"] not in ("timeout", "bank_unavailable"))
+    out = []
+    for rail, xs in sorted(by.items()):
+        recent = xs[-window:]
+        rate = 100 * sum(recent) / len(recent)
+        out.append({"rail": rail, "rail_name": RAILS[rail].name, "recent_attempts": len(recent),
+                    "success_rate": round(rate, 1),
+                    "status": "ok" if rate >= 97 else "degraded" if rate >= 90 else "alert"})
+    return out

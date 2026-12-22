@@ -14,9 +14,11 @@ from difflib import SequenceMatcher
 
 from .rails import RAILS, TECHNICAL, funds_available_at
 
-APPROVAL_LIMIT = {"SEK": 60_000, "EUR": 5_500}   # withdrawals above this wait for a second person
+APPROVAL_LIMIT = {"SEK": 60_000, "EUR": 5_500, "NOK": 60_000, "DKK": 40_000}   # withdrawals above this wait for a second person
 MAX_ATTEMPTS = 3
-CURRENCY = {"SE": "SEK", "DE": "EUR"}
+CURRENCY = {"SE": "SEK", "DE": "EUR", "FI": "EUR", "NO": "NOK", "DK": "DKK"}
+RAPID_WINDOW = timedelta(hours=24)   # deposit then near-full withdrawal inside this window is reviewed
+RAPID_SHARE = 0.8
 
 
 # ---------------------------------------------------------------- audit log
@@ -61,6 +63,9 @@ class Customer:
     accounts: list[Account] = field(default_factory=list)
     settled: float = 0.0       # cash that can be withdrawn
     unsettled: float = 0.0     # cash from recent sales, not yet withdrawable
+    last_deposit_at: datetime | None = None
+    last_deposit_amount: float = 0.0
+    variant: str = "A"         # experiment arm
 
     @property
     def currency(self):
@@ -101,6 +106,7 @@ class Engine:
         self.ledger: list[dict] = []        # what our books say
         self.bank: list[dict] = []          # what the bank statement says
         self.audit = AuditLog()
+        self.experiment = []                # rows: customer, variant, started, completed
         self._posted: set[str] = set()      # idempotency: a payment posts to the ledger once
 
     # ---------------- helpers
@@ -184,10 +190,15 @@ class Engine:
             return self._fail(p, at, "insufficient_settled_cash")
 
         c.settled -= p.amount                      # reserve funds so they cannot be withdrawn twice
-        if p.amount > APPROVAL_LIMIT[p.currency] or vop == "close_match":
+        rapid = bool(c.last_deposit_at and at - c.last_deposit_at < RAPID_WINDOW
+                     and p.amount >= RAPID_SHARE * c.last_deposit_amount and p.amount > APPROVAL_LIMIT[p.currency] / 10)
+        p.checks["rapid_in_out"] = rapid
+        reason = ("over_limit" if p.amount > APPROVAL_LIMIT[p.currency] else
+                  "close_name_match" if vop == "close_match" else "rapid_in_out" if rapid else None)
+        if reason:
             p.status = "held_for_approval"
             p.checks["needs_approval"] = True
-            self.audit.add("held_for_approval", p.id, at, reason="over_limit" if vop == "match" else "close_name_match")
+            self.audit.add("held_for_approval", p.id, at, reason=reason)
             return p
         return self._run(p, c, rail_code, at)
 
@@ -229,6 +240,7 @@ class Engine:
         p.seconds_to_funds = (avail - start).total_seconds()
         if p.direction == "deposit":
             c.settled += p.amount
+            c.last_deposit_at, c.last_deposit_amount = start, p.amount
         self._post(p, t)
         self.audit.add("completed", p.id, t, funds_available_at=p.funds_available_at)
         return p

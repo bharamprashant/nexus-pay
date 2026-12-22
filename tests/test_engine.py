@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from nexuspay import engine as eng
-from nexuspay.analytics import explain, metrics, reconcile, simulate
+from nexuspay.analytics import experiment, explain, health, metrics, reconcile, simulate
 from nexuspay.app import app
 from nexuspay.rails import RAILS, funds_available_at
 
@@ -159,5 +159,49 @@ def test_api_smoke():
     assert cl.get("/v1/metrics").json()["payments"] > 0
     assert cl.get("/v1/reconciliation").status_code == 200
     assert cl.get("/v1/audit/verify").json()["ok"]
+    assert cl.get("/v1/experiments").json()["arms"]
+    assert cl.get("/v1/health").status_code == 200
     assert "Nexus Pay" in cl.get("/").text
     assert cl.post("/v1/reset?customers=5000").status_code == 400
+
+
+def test_rapid_in_and_out_is_held(monkeypatch):
+    no_failures(monkeypatch)
+    e, c = fresh()
+    e.deposit(c.id, "swish", 20_000, MON_10)
+    p = e.withdraw(c.id, "rix_inst", 19_000, "SE111", "Anna Karlsson", datetime(2027, 1, 11, 13, 0))
+    assert p.status == "held_for_approval" and p.checks["rapid_in_out"]
+
+
+def test_withdrawal_days_later_is_not_flagged(monkeypatch):
+    no_failures(monkeypatch)
+    e, c = fresh()
+    e.deposit(c.id, "swish", 20_000, MON_10)
+    p = e.withdraw(c.id, "rix_inst", 19_000, "SE111", "Anna Karlsson", datetime(2027, 1, 14, 13, 0))
+    assert p.status == "completed"
+
+
+def test_nordic_markets_use_local_rails(monkeypatch):
+    no_failures(monkeypatch)
+    e = eng.Engine(2)
+    no = e.add_customer("Ola Nordmann", "NO", "NO1")
+    assert e.deposit(no.id, "vipps_mobilepay", 1000, MON_10).status == "completed"
+    assert e.deposit(no.id, "swish", 1000, MON_10).failure_reason == "rail_not_available"
+    fi = e.add_customer("Aino Virtanen", "FI", "FI1")
+    assert e.deposit(fi.id, "sepa_instant", 100, MON_10).currency == "EUR"
+
+
+def test_experiment_reports_both_arms_and_p_value():
+    e = eng.Engine(7); simulate(e, 300, 10)
+    x = experiment(e)
+    assert x["arms"]["A"]["visits"] > 0 and x["arms"]["B"]["visits"] > 0
+    assert 0 <= x["p_value"] <= 1 and x["decision"] in ("Roll out B", "Keep testing")
+
+
+def test_health_flags_a_failing_rail(monkeypatch):
+    e, c = fresh(); c.settled = 10**6
+    monkeypatch.setattr(eng.Engine, "_attempt", lambda self, rail: "bank_unavailable" if rail == "rix_inst" else None)
+    for _ in range(5):
+        e.withdraw(c.id, "rix_inst", 100, "SE111", "Anna Karlsson", datetime(2027, 1, 20, 10))
+    h = {x["rail"]: x for x in health(e)}
+    assert h["rix_inst"]["status"] == "alert" and h["bankgiro_transfer"]["status"] == "ok"

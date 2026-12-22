@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from .analytics import explain, metrics, reconcile, simulate
+from .analytics import experiment, explain, health, metrics, reconcile, simulate
 from .engine import Engine
 from .rails import RAILS
 
@@ -41,6 +41,16 @@ def rails():
 @app.get("/v1/metrics")
 def get_metrics():
     return metrics(engine())
+
+
+@app.get("/v1/experiments")
+def get_experiment():
+    return experiment(engine())
+
+
+@app.get("/v1/health")
+def get_health():
+    return health(engine())
 
 
 @app.get("/v1/reconciliation")
