@@ -1,6 +1,6 @@
 """Payment methods (rails) and their behaviour. Timings follow public scheme rules; failure rates are synthetic."""
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, time
+from datetime import date, datetime, timedelta, time
 
 CUTOFF = time(15, 0)          # standard bank-transfer cut-off (synthetic, typical Swedish value)
 CREDIT_TIME = time(12, 0)     # next-banking-day credit time for batch transfers
@@ -53,19 +53,47 @@ TECHNICAL = {"timeout", "bank_unavailable"}      # retryable only after status i
 FINAL = {"customer_cancelled", "wrong_reference", "account_closed", "insufficient_funds", "mandate_revoked"}
 
 
-def next_banking_day(d: datetime) -> datetime:
+# Main bank holidays when batch transfers do not settle (public calendars; TARGET for euro rails).
+_EASTER = [(3, 26), (3, 29)]                      # Good Friday and Easter Monday 2027
+HOLIDAYS = {
+    "SE": {date(2026, 12, 24), date(2026, 12, 25), date(2026, 12, 26), date(2026, 12, 31), date(2027, 1, 1),
+           date(2027, 1, 6), *(date(2027, m, d) for m, d in _EASTER), date(2027, 5, 6), date(2027, 6, 25),
+           date(2027, 12, 24), date(2027, 12, 31)},
+    "EUR": {date(2026, 12, 25), date(2026, 12, 26), date(2027, 1, 1), *(date(2027, m, d) for m, d in _EASTER),
+            date(2027, 5, 1), date(2027, 12, 25), date(2027, 12, 26)},
+    "NO": {date(2026, 12, 24), date(2026, 12, 25), date(2026, 12, 26), date(2027, 1, 1), date(2027, 3, 25),
+           *(date(2027, m, d) for m, d in _EASTER), date(2027, 5, 17)},
+    "DK": {date(2026, 12, 24), date(2026, 12, 25), date(2026, 12, 26), date(2027, 1, 1), date(2027, 3, 25),
+           *(date(2027, m, d) for m, d in _EASTER), date(2027, 6, 5)},
+}
+CALENDAR = {"SE": "SE", "NO": "NO", "DK": "DK", "DE": "EUR", "FI": "EUR"}
+
+
+def is_banking_day(d, country: str = "SE") -> bool:
+    day = d.date() if isinstance(d, datetime) else d
+    return day.weekday() < 5 and day not in HOLIDAYS[CALENDAR[country]]
+
+
+def next_banking_day(d: datetime, country: str = "SE") -> datetime:
     d = d + timedelta(days=1)
-    while d.weekday() >= 5:
+    while not is_banking_day(d, country):
         d += timedelta(days=1)
     return d
 
 
-def funds_available_at(rail: Rail, initiated: datetime) -> datetime:
-    """When money is usable: seconds for instant rails, next banking day 12:00 (or later) for batch rails."""
+def funds_available_at(rail: Rail, initiated: datetime, country: str = "SE") -> datetime:
+    """When money is usable: seconds for instant rails (24/7), next banking day 12:00 for batch rails,
+    one more banking day if sent after the cut-off, at a weekend or on a bank holiday."""
     if rail.instant:
         return initiated + timedelta(seconds=5)
     day = initiated
-    if initiated.weekday() >= 5 or initiated.time() >= CUTOFF:
-        day = next_banking_day(day)
-    credit = next_banking_day(day).replace(hour=CREDIT_TIME.hour, minute=0, second=0, microsecond=0)
-    return credit
+    if not is_banking_day(initiated, country) or initiated.time() >= CUTOFF:
+        day = next_banking_day(day, country)
+    return next_banking_day(day, country).replace(hour=CREDIT_TIME.hour, minute=0, second=0, microsecond=0)
+
+
+def eta_text(rail: Rail, at: datetime, country: str) -> str:
+    if rail.instant:
+        return "within seconds, any time"
+    t = funds_available_at(rail, at, country)
+    return t.strftime("%a %d %b, around %H:%M")

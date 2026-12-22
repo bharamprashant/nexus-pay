@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en"><head>{{HEAD}}<title>Nexus Pay: architecture</title>
+<style>
+  .flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+  .box{border:1px solid var(--navy);border-radius:8px;padding:8px 12px;background:#f3f6fb;font-size:13px}
+  .arrow{color:var(--muted)}
+</style></head>
+<body>
+<header>
+  <h1>Architecture</h1>
+  <p>How a payment moves through Nexus Pay, how consistency is kept, and how nobody is paid twice.</p>
+  {{NAV}}
+</header>
+<main>
+  <section>
+    <h2>Withdrawal flow</h2>
+    <div class="flow">
+      <span class="box">Customer request</span><span class="arrow">→</span>
+      <span class="box">Checks: account type, own verified account, Verification of Payee, settled cash, daily limit</span><span class="arrow">→</span>
+      <span class="box">Reserve funds</span><span class="arrow">→</span>
+      <span class="box">Review rules: large amount, close name, mule pattern, new account, child account</span><span class="arrow">→</span>
+      <span class="box">Send on rail</span><span class="arrow">→</span>
+      <span class="box">Confirm status with provider and bank</span><span class="arrow">→</span>
+      <span class="box">Post once to ledger</span><span class="arrow">→</span>
+      <span class="box">Reconcile with bank statement</span>
+    </div>
+    <p class="muted">Deposits follow the same path without the withdrawal checks; direct debits need a signed mandate.</p>
+  </section>
+
+  <section>
+    <h2>Components</h2>
+    <table>
+      <tr><th>Part</th><th>Responsibility</th><th>Code</th></tr>
+      <tr><td>Rails</td><td>Payment methods per country, speed, cut-off, bank-holiday calendars, fallback route</td><td><code>nexuspay/rails.py</code></td></tr>
+      <tr><td>Engine</td><td>Customers and accounts, account linking, deposits, withdrawals, approvals, retries, savings plans, returns, ledger</td><td><code>nexuspay/engine.py</code></td></tr>
+      <tr><td>Audit log</td><td>Every step as an append-only event; each event holds the hash of the one before, so any edit is detectable</td><td><code>engine.AuditLog</code></td></tr>
+      <tr><td>Analytics</td><td>Reconciliation and cases, metrics, trends, health, SLAs, incidents, experiment, migration, explanations, ISO 20022 view</td><td><code>nexuspay/analytics.py</code></td></tr>
+      <tr><td>API and pages</td><td>REST API (see /docs) and the four screens</td><td><code>nexuspay/app.py</code>, <code>pages/</code></td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>Keeping money consistent</h2>
+    <table>
+      <tr><th>Risk</th><th>How it is handled</th></tr>
+      <tr><td>Provider times out but the money moved</td><td>Before any retry, ask both the provider and the bank. Retry only if both say "failed". If the bank says "completed", mark it completed and log that a retry was withheld.</td></tr>
+      <tr><td>The same payment posted twice</td><td>Each payment has one key (its ID). The ledger accepts a key once; a second posting is blocked and logged.</td></tr>
+      <tr><td>The same cash withdrawn twice</td><td>Funds are reserved when the withdrawal is requested and returned only on a final failure.</td></tr>
+      <tr><td>A partner is down</td><td>Up to three attempts after confirmed technical failures, then the fallback route (instant → standard transfer).</td></tr>
+      <tr><td>Money comes back days later</td><td>A returned payment reverses both the ledger and the bank line and takes the amount back from the customer's cash.</td></tr>
+      <tr><td>Books drift from the bank</td><td>Daily line-by-line reconciliation; every break becomes a case with an owner and a written resolution.</td></tr>
+      <tr><td>A half-built state is read</td><td>A new simulation is built in full before it replaces the old one, under a lock.</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>Events</h2>
+    <p class="sub">Each change is an event, so the history of any payment can be replayed and explained.</p>
+    <p><code>deposit_initiated</code> · <code>withdrawal_requested</code> · <code>vop_checked</code> · <code>held_for_approval</code> · <code>approved</code> · <code>attempt</code> · <code>retry_withheld</code> · <code>retry_scheduled</code> · <code>fallback</code> · <code>completed</code> · <code>failed</code> · <code>returned</code> · <code>duplicate_blocked</code> · <code>debit_retry_scheduled</code> · <code>account_link_requested</code> · <code>account_link_verified</code> · <code>account_link_rejected</code> · <code>recon_case_resolved</code></p>
+  </section>
+
+  <section>
+    <h2>Not in scope</h2>
+    <p>Real bank or provider connections, a database (state is in memory and rebuilt from a fixed seed), sign-in, and full ISO 20022 schemas. A production version would add an outbox for events, idempotency keys from the client, and persistent storage.</p>
+  </section>
+</main>
+</body></html>

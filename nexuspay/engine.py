@@ -12,13 +12,16 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 
-from .rails import RAILS, TECHNICAL, funds_available_at
+from .rails import RAILS, TECHNICAL, funds_available_at, next_banking_day
 
 APPROVAL_LIMIT = {"SEK": 60_000, "EUR": 5_500, "NOK": 60_000, "DKK": 40_000}   # withdrawals above this wait for a second person
 MAX_ATTEMPTS = 3
 CURRENCY = {"SE": "SEK", "DE": "EUR", "FI": "EUR", "NO": "NOK", "DK": "DKK"}
 RAPID_WINDOW = timedelta(hours=24)   # deposit then near-full withdrawal inside this window is reviewed
 RAPID_SHARE = 0.8
+DAILY_LIMIT = {"SEK": 250_000, "EUR": 25_000, "NOK": 250_000, "DKK": 180_000}   # per customer per day
+NEW_ACCOUNT_DAYS = 7                 # withdrawals to a bank account linked this recently get a second look
+ACCOUNT_TYPES = ("standard", "isk", "pension", "child", "company")
 
 
 # ---------------------------------------------------------------- audit log
@@ -53,6 +56,14 @@ class Account:
     holder: str
     verified: bool = False
     mandate: bool = False
+    added_at: datetime | None = None
+    status: str = "verified"           # pending / verified / rejected
+    method: str = "onboarding"         # how it was verified: autogiro, test_payment, onboarding
+    verify_due: datetime | None = None
+
+
+def mask(number: str) -> str:
+    return number[:2] + " •••• " + number[-4:] if len(number) > 6 else "••••"
 
 
 @dataclass
@@ -66,6 +77,7 @@ class Customer:
     last_deposit_at: datetime | None = None
     last_deposit_amount: float = 0.0
     variant: str = "A"         # experiment arm
+    account_type: str = "standard"
 
     @property
     def currency(self):
@@ -107,16 +119,101 @@ class Engine:
         self.bank: list[dict] = []          # what the bank statement says
         self.audit = AuditLog()
         self.experiment = []                # rows: customer, variant, started, completed
+        self.plans: list[dict] = []         # monthly savings plans on direct debit
+        self.plan_retries: list[dict] = []  # failed debits waiting for their one retry
         self._posted: set[str] = set()      # idempotency: a payment posts to the ledger once
 
     # ---------------- helpers
     def _id(self, prefix):
         return f"{prefix}_{uuid.UUID(int=self.rng.getrandbits(128)).hex[:10]}"
 
-    def add_customer(self, name: str, country: str, account_number: str, mandate: bool = False) -> Customer:
-        c = Customer(self._id("cus"), name, country, [Account(account_number, name, verified=True, mandate=mandate)])
+    def add_customer(self, name: str, country: str, account_number: str, mandate: bool = False,
+                     account_type: str = "standard") -> Customer:
+        if account_type not in ACCOUNT_TYPES:
+            raise ValueError("unknown account type")
+        c = Customer(self._id("cus"), name, country, [Account(account_number, name, verified=True, mandate=mandate)],
+                     account_type=account_type)
         self.customers[c.id] = c
         return c
+
+    # ---------------- linking a new bank account
+    def link_account(self, customer_id: str, number: str, holder: str, method: str, at: datetime) -> Account:
+        """Customer adds a bank account. Autogiro verification takes 2 banking days, a test payment 1.
+        The account must be in the customer's own name, or it is rejected."""
+        c = self.customers[customer_id]
+        if method not in ("autogiro", "test_payment"):
+            raise ValueError("method must be autogiro or test_payment")
+        if method == "autogiro" and c.country != "SE":
+            raise ValueError("Autogiro verification is only for Swedish accounts")
+        days = 2 if method == "autogiro" else 1
+        due = at
+        for _ in range(days):
+            due = next_banking_day(due, c.country)
+        a = Account(number, holder, verified=False, mandate=(method == "autogiro"), added_at=at,
+                    status="pending", method=method, verify_due=due)
+        c.accounts.append(a)
+        self.audit.add("account_link_requested", None, at, customer=c.id, account=mask(number), method=method,
+                       verify_due=due.isoformat(timespec="minutes"))
+        return a
+
+    def verify_links(self, now: datetime) -> list[dict]:
+        done = []
+        for c in self.customers.values():
+            for a in c.accounts:
+                if a.status == "pending" and a.verify_due and now >= a.verify_due:
+                    ok = name_match(a.holder, c.name) != "no_match"
+                    a.status, a.verified = ("verified", True) if ok else ("rejected", False)
+                    self.audit.add("account_link_" + a.status, None, now, customer=c.id, account=mask(a.number))
+                    done.append({"customer": c.id, "account": mask(a.number), "status": a.status})
+        return done
+
+    # ---------------- monthly savings plans (direct debit)
+    def add_plan(self, customer_id: str, rail: str, amount: float, day: int) -> dict:
+        c = self.customers[customer_id]
+        if not RAILS[rail].needs_mandate or c.country not in RAILS[rail].countries:
+            raise ValueError("savings plans use Autogiro (SE) or SEPA Direct Debit (DE)")
+        plan = {"id": self._id("plan"), "customer_id": c.id, "rail": rail, "amount": amount, "day": day, "runs": []}
+        self.plans.append(plan)
+        return plan
+
+    def run_plans(self, today: datetime) -> list[dict]:
+        """Collect plans due today; a debit that fails for lack of money is retried once on the next banking day."""
+        out = []
+        for r in [r for r in self.plan_retries if r["on"].date() == today.date()]:
+            self.plan_retries.remove(r)
+            p = self.deposit(r["customer_id"], r["rail"], r["amount"], today)
+            r["plan"]["runs"].append({"date": today.date().isoformat(), "payment": p.id, "status": p.status, "retry": True})
+            out.append(p)
+        for plan in self.plans:
+            if today.day == plan["day"]:
+                p = self.deposit(plan["customer_id"], plan["rail"], plan["amount"], today)
+                plan["runs"].append({"date": today.date().isoformat(), "payment": p.id, "status": p.status, "retry": False})
+                if p.failure_reason == "insufficient_funds":
+                    c = self.customers[plan["customer_id"]]
+                    on = next_banking_day(today, c.country)
+                    self.plan_retries.append({**plan, "plan": plan, "on": on})
+                    self.audit.add("debit_retry_scheduled", p.id, today, on=on.date().isoformat())
+                out.append(p)
+        return out
+
+    # ---------------- returns (money that comes back days later)
+    def return_payment(self, payment_id: str, reason: str, at: datetime) -> Payment:
+        """A completed payment bounces back (e.g. a direct debit the customer disputes, or a closed account).
+        We reverse the ledger and the bank line, and take the money back from the customer's cash."""
+        p = self.payments[payment_id]
+        if p.status != "completed":
+            raise ValueError("only completed payments can be returned")
+        c = self.customers[p.customer_id]
+        sign = -1 if p.direction == "deposit" else 1
+        if p.direction == "deposit":
+            c.settled -= p.amount
+        else:
+            c.settled += p.amount
+        self.ledger.append({"payment_id": p.id + ":return", "amount": round(sign * p.amount, 2), "currency": p.currency})
+        self.bank.append({"payment_id": p.id + ":return", "amount": round(sign * p.amount, 2), "currency": p.currency})
+        p.status, p.failure_reason = "returned", reason
+        self.audit.add("returned", p.id, at, reason=reason, negative_balance=c.settled < 0)
+        return p
 
     def _attempt(self, rail_code: str) -> str | None:
         for reason, p in RAILS[rail_code].failure_rates.items():
@@ -174,6 +271,9 @@ class Engine:
         if c.country not in rail.countries or "withdrawal" not in rail.directions:
             return self._fail(p, at, "rail_not_available")
 
+        if c.account_type == "pension":
+            return self._fail(p, at, "pension_account_locked")
+
         acct = next((a for a in c.accounts if a.number == account_number), None)
         p.checks["own_verified_account"] = bool(acct and acct.verified)
         if not p.checks["own_verified_account"]:
@@ -189,12 +289,23 @@ class Engine:
         if not p.checks["settled_cash"]:
             return self._fail(p, at, "insufficient_settled_cash")
 
+        today = sum(x.amount for x in self.payments.values()
+                    if x.customer_id == c.id and x.direction == "withdrawal" and x.id != p.id
+                    and x.status in ("completed", "held_for_approval") and x.initiated_at[:10] == p.initiated_at[:10])
+        p.checks["daily_limit_ok"] = today + p.amount <= DAILY_LIMIT[p.currency]
+        if not p.checks["daily_limit_ok"]:
+            return self._fail(p, at, "daily_limit_reached")
+
         c.settled -= p.amount                      # reserve funds so they cannot be withdrawn twice
+        new_acct = bool(acct.added_at and at - acct.added_at < timedelta(days=NEW_ACCOUNT_DAYS))
+        p.checks["new_bank_account"] = new_acct
         rapid = bool(c.last_deposit_at and at - c.last_deposit_at < RAPID_WINDOW
                      and p.amount >= RAPID_SHARE * c.last_deposit_amount and p.amount > APPROVAL_LIMIT[p.currency] / 10)
         p.checks["rapid_in_out"] = rapid
         reason = ("over_limit" if p.amount > APPROVAL_LIMIT[p.currency] else
-                  "close_name_match" if vop == "close_match" else "rapid_in_out" if rapid else None)
+                  "close_name_match" if vop == "close_match" else "rapid_in_out" if rapid else
+                  "guardian_approval" if c.account_type == "child" else
+                  "new_bank_account" if new_acct else None)
         if reason:
             p.status = "held_for_approval"
             p.checks["needs_approval"] = True
@@ -234,7 +345,7 @@ class Engine:
         return self._fail(p, t, "retries_exhausted", refund=(p.direction == "withdrawal"))
 
     def _complete(self, p: Payment, c: Customer, rail_code: str, start: datetime, t: datetime) -> Payment:
-        avail = funds_available_at(RAILS[rail_code], t)
+        avail = funds_available_at(RAILS[rail_code], t, c.country)
         p.status, p.rail = "completed", rail_code
         p.funds_available_at = avail.isoformat(timespec="seconds")
         p.seconds_to_funds = (avail - start).total_seconds()
@@ -253,4 +364,14 @@ class Engine:
         return p
 
     def to_dict(self, p: Payment) -> dict:
-        return asdict(p)
+        d = asdict(p)
+        d["country"] = self.customers[p.customer_id].country
+        return d
+
+    def customer_dict(self, c: Customer) -> dict:
+        return {"id": c.id, "name": c.name, "country": c.country, "currency": c.currency,
+                "account_type": c.account_type, "settled": round(c.settled, 2), "unsettled": round(c.unsettled, 2),
+                "accounts": [{"number": mask(a.number), "ref": a.number[-4:], "holder": a.holder, "status": a.status,
+                              "method": a.method, "mandate": a.mandate,
+                              "verify_due": a.verify_due.isoformat(timespec="minutes") if a.verify_due else None}
+                             for a in c.accounts]}

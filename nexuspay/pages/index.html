@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en"><head>{{HEAD}}<title>Nexus Pay: money in and out of a Nordic investment account</title></head>
+<body>
+<header>
+  <h1>Nexus Pay</h1>
+  <p>Deposits and withdrawals for a Nordic investment platform, built to be fast, safe and checkable. Version {{VERSION}} · synthetic data only.</p>
+  {{NAV}}
+</header>
+<main>
+  <section>
+    <h2>The problem</h2>
+    <p>Customers move money between their bank and their investment account. Swish or Vipps MobilePay land in seconds; a bank transfer sent after the cut-off can take two banking days. When a payment fails, customers rarely learn why. Behind the scenes, a timeout can tempt a system into paying someone twice, fraudsters try to pay out to accounts that are not theirs, and the books must match the bank every day.</p>
+    <p><b>Nexus Pay shows one way to solve all of this across Sweden, Norway, Denmark, Finland and Germany.</b></p>
+  </section>
+
+  <div class="tiles" id="tiles" style="margin-top:18px"></div>
+
+  <section>
+    <h2>Try it</h2>
+    <div class="grid2">
+      <div><h3><a href="/app">Customer app</a></h3><p class="muted">Deposit with the fastest method first, see when money arrives, withdraw safely, link a bank account, follow a payment's status.</p></div>
+      <div><h3><a href="/ops">Operations</a></h3><p class="muted">Success rate and time to money, partner health and incidents, reconciliation cases, the A/B test, migration, approvals and payment explanations.</p></div>
+      <div><h3><a href="/product">Product</a></h3><p class="muted">Problem brief, metric tree, roadmap, two-team set-up, decision log, compliance register and release notes.</p></div>
+      <div><h3><a href="/architecture">Architecture</a></h3><p class="muted">How a payment flows, how consistency is kept and how nobody gets paid twice.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>What it covers</h2>
+    <table>
+      <tr><th>Area</th><th>In Nexus Pay</th></tr>
+      <tr><td>Payment methods</td><td>Swish, Vipps MobilePay, pay by bank, bank transfers with cut-offs and bank holidays, Autogiro and SEPA Direct Debit, Swedish and Nordic instant transfers, SEPA Instant and Credit Transfer</td></tr>
+      <tr><td>Safe withdrawals</td><td>Own verified account only, Verification of Payee name check, settled cash only, funds reserved in flight, daily limits, second-person approval for large amounts, close name matches, money-mule and new-account patterns, child and pension account rules</td></tr>
+      <tr><td>No double payments</td><td>Retry only when both the payment provider and the bank confirm a failure; fallback route; one ledger posting per payment</td></tr>
+      <tr><td>Books match the bank</td><td>Daily reconciliation with cases to assign and resolve; returned payments reversed on both sides</td></tr>
+      <tr><td>Data and decisions</td><td>Metric tree, daily trends, A/B test with significance, partner health and SLAs, decision log</td></tr>
+      <tr><td>Change safely</td><td>Shadow run before migrating Swedish withdrawals to instant, then a phased switch with go/no-go rules</td></tr>
+      <tr><td>Trust</td><td>Tamper-evident audit trail; plain-language explanation of any payment, citing its logged events; ISO 20022 view</td></tr>
+    </table>
+  </section>
+  <footer>Built by Prashant Bharam as a public portfolio project. Synthetic customers, accounts and payments; scheme timings follow public rules; failure rates and the A/B effect are assumptions. Not connected to any real bank.</footer>
+</main>
+<script>
+fetch("/v1/metrics").then(r => r.json()).then(m => {
+  const s = m.safety;
+  document.getElementById("tiles").innerHTML = [
+    [m.success_rate + "%", "of payments sent to a rail completed"], [m.payments.toLocaleString("en-GB"), "payments across 5 countries"],
+    [s.retries_withheld_to_avoid_double_payment, "double payments avoided"], [s.held_for_approval, "withdrawals held for a second look"]
+  ].map(([b, t]) => `<div class="tile"><b>${b}</b><span>${t}</span></div>`).join("");
+});
+</script>
+</body></html>

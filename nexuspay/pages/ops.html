@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en"><head>{{HEAD}}<title>Nexus Pay: operations</title></head>
+<body>
+<header>
+  <h1>Operations</h1>
+  <p>How the payment flows are doing, what needs attention, and why each payment ended the way it did.</p>
+  {{NAV}}
+</header>
+<main>
+  <div class="tiles" id="tiles"></div>
+
+  <section>
+    <h2>Daily trend</h2>
+    <p class="sub">Payments per day and success rate (payments stopped by our own checks are excluded from the rate).</p>
+    <table><thead><tr><th>Day</th><th class="num">Payments</th><th>Success</th><th class="num">Rate</th></tr></thead><tbody id="trend"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Success rate and time to money, by payment method</h2>
+    <p class="sub" id="note"></p>
+    <table><thead><tr><th>Direction</th><th>Method</th><th>Country</th><th class="num">Payments</th><th class="num">Success</th><th class="num">Stopped by checks</th><th class="num">Held</th><th class="num">Median time to money</th></tr></thead><tbody id="rails"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Payment partner health and incidents</h2>
+    <p class="sub">Technical success over each method's last 50 attempts. A degraded or failing partner opens an incident with drafted updates.</p>
+    <div id="health" class="tiles"></div>
+    <div id="incidents"></div>
+    <h3>Service levels over the whole period</h3>
+    <table><thead><tr><th>Method</th><th class="num">Technical success</th><th class="num">Target</th><th>Status</th></tr></thead><tbody id="sla"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Reconciliation</h2>
+    <p class="sub">Our ledger against the bank statement, line by line. Every break becomes a case with an owner and a written resolution.</p>
+    <div id="recon"></div>
+    <table><thead><tr><th>Case</th><th>Break</th><th class="num">Ledger</th><th class="num">Bank</th><th>Suggested action</th><th>Status</th></tr></thead><tbody id="cases"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Withdrawals waiting for approval</h2>
+    <p class="sub">Funds stay reserved until a second person decides.</p>
+    <table><thead><tr><th>Payment</th><th>Method</th><th class="num">Amount</th><th>Reason</th><th></th></tr></thead><tbody id="held"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Experiment: <span id="xname"></span></h2>
+    <p class="sub" id="xhyp"></p>
+    <table><thead><tr><th>Arm</th><th class="num">Visits</th><th class="num">Completed</th><th class="num">Conversion</th><th class="num">Instant share</th><th class="num">Median time to money</th></tr></thead><tbody id="xarms"></tbody></table>
+    <p id="xdec"></p>
+  </section>
+
+  <section>
+    <h2>Migration: <span id="mname"></span></h2>
+    <p class="sub">Shadow run first: both routes computed for the same requests, no money moves on the new one. Then a phased switch.</p>
+    <table><thead><tr><th>Route</th><th class="num">Requests</th><th class="num">Success</th><th class="num">Median time to money</th><th class="num">95th percentile</th></tr></thead><tbody id="mshadow"></tbody></table>
+    <h3>Phases</h3>
+    <table><thead><tr><th>Phase</th><th class="num">Share</th><th>Go / no-go rule</th></tr></thead><tbody id="mphases"></tbody></table>
+    <p id="mdec"></p>
+  </section>
+
+  <section>
+    <h2>Why payments failed or were stopped</h2>
+    <p class="sub">Payment failures are problems on the rail. Check blocks are our own safety rules working.</p>
+    <table><thead><tr><th>Reason</th><th>Kind</th><th class="num">Count</th><th>What it means</th></tr></thead><tbody id="reasons"></tbody></table>
+  </section>
+
+  <section id="explainbox">
+    <h2>Explain a payment</h2>
+    <p class="sub">Built only from the event log; every step cites its event number. Also shown as an ISO 20022 message.</p>
+    <div id="explain" class="muted">Pick a payment from the tables above.</div>
+  </section>
+
+  <footer>Audit chain: <span id="audit"></span> · Synthetic data, public scheme rules, no real customers or banks.</footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const get = u => fetch(u).then(r => r.json());
+const fmt = n => n == null ? "–" : n.toLocaleString("en-GB");
+const cls = r => r == null ? "" : r >= 97 ? "ok" : r >= 90 ? "warn" : "bad";
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const LIMIT = {SEK: 60000, EUR: 5500, NOK: 60000, DKK: 40000};
+
+async function load() {
+  const [m, rc, held, au, hl, x, tr, inc, sla, cases, mig] = await Promise.all(["/v1/metrics", "/v1/reconciliation",
+    "/v1/payments?status=held_for_approval&limit=25", "/v1/audit/verify", "/v1/health", "/v1/experiments", "/v1/trends",
+    "/v1/incidents", "/v1/sla", "/v1/reconciliation/cases", "/v1/migration"].map(get));
+  const s = m.safety;
+  $("tiles").innerHTML = [[m.success_rate + "%", "payments completed (of those sent to a rail)"], [fmt(m.payments), "payments simulated"],
+    [s.retries_withheld_to_avoid_double_payment, "retries withheld: the bank had already paid"], [s.held_for_approval, "withdrawals held for approval"],
+    [inc.length, "partner incidents open"], [cases.filter(c => c.status === "open").length, "reconciliation cases open"]]
+    .map(([b, t]) => `<div class="tile"><b>${b}</b><span>${t}</span></div>`).join("");
+  const maxp = Math.max(...tr.map(t => t.payments));
+  $("trend").innerHTML = tr.map(t => `<tr><td>${t.day}</td><td class="num">${fmt(t.payments)}</td><td style="width:40%"><div class="bar"><i style="width:${100 * t.payments / maxp}%"></i></div></td>
+    <td class="num"><span class="pill ${cls(t.success_rate)}">${t.success_rate ?? "–"}%</span></td></tr>`).join("");
+  $("note").textContent = m.success_rate_note;
+  $("rails").innerHTML = m.by_rail.map(r => `<tr><td>${r.direction}</td><td>${esc(r.rail_name)}</td><td>${r.country}</td>
+    <td class="num">${fmt(r.payments)}</td><td class="num"><span class="pill ${cls(r.success_rate)}">${r.success_rate ?? "–"}%</span></td>
+    <td class="num">${r.blocked_by_checks}</td><td class="num">${r.held_for_approval}</td><td class="num">${r.median_time_to_funds ?? "–"}</td></tr>`).join("");
+  $("health").innerHTML = hl.map(h => `<div class="tile"><b style="font-size:18px">${h.success_rate}%</b><span>${esc(h.rail_name)}</span><br>
+    <span class="pill ${h.status === "ok" ? "ok" : h.status === "degraded" ? "warn" : "bad"}">${h.status}</span></div>`).join("");
+  $("incidents").innerHTML = inc.map(i => `<h3><span class="pill ${i.severity === "P1" ? "bad" : "warn"}">${i.severity}</span> ${esc(i.rail_name)} · ${i.success_rate}% technical success</h3>
+    <p class="muted"><b>Internal update (draft):</b> ${esc(i.internal_update)}</p><p class="muted"><b>Message to the partner (draft):</b> ${esc(i.partner_update)}</p>`).join("") || `<p class="muted">No open incidents.</p>`;
+  $("sla").innerHTML = sla.map(r => `<tr><td>${esc(r.rail_name)}</td><td class="num">${r.success_rate}%</td><td class="num">${r.target}%</td>
+    <td><span class="pill ${r.breach ? "bad" : "ok"}">${r.breach ? "below target" : "met"}</span></td></tr>`).join("");
+  $("recon").innerHTML = `<p>${fmt(rc.matched)} of ${fmt(rc.ledger_lines)} ledger lines match the bank statement · ${rc.break_count} breaks.</p>`;
+  $("cases").innerHTML = cases.map(c => `<tr><td><button class="link" onclick="ex('${c.payment_id.split(":")[0]}')">${c.id}</button></td><td>${c.type.replaceAll("_", " ")}</td>
+    <td class="num">${fmt(c.ledger)}</td><td class="num">${fmt(c.bank)}</td><td class="muted">${esc(c.suggested)}</td>
+    <td>${c.status === "open" ? `<button class="ghost" onclick="resolve('${c.id}')">Resolve</button>` : `<span class="pill ok">resolved</span> <span class="muted">${esc(c.owner)}: ${esc(c.resolution)}</span>`}</td></tr>`).join("");
+  $("held").innerHTML = held.map(p => {
+    const c = p.checks, why = p.amount > LIMIT[p.currency] ? "over the limit" : c.verification_of_payee === "close_match" ? "close name match"
+      : c.rapid_in_out ? "fast in-and-out (mule pattern)" : c.new_bank_account ? "bank account added in the last 7 days" : "guardian approval (child account)";
+    return `<tr><td><button class="link" onclick="ex('${p.id}')">${p.id}</button></td><td>${p.rail}</td><td class="num">${fmt(p.amount)} ${p.currency}</td>
+      <td>${why}</td><td><button onclick="approve('${p.id}')">Approve</button></td></tr>`; }).join("") || `<tr><td colspan="5" class="muted">None waiting.</td></tr>`;
+  $("xname").textContent = x.name; $("xhyp").textContent = `${x.hypothesis} Assignment ${x.assignment}. ${x.note}`;
+  $("xarms").innerHTML = ["A", "B"].map(k => { const a = x.arms[k]; return `<tr><td>${k === "A" ? "A: current page" : "B: Swish first"}</td>
+    <td class="num">${fmt(a.visits)}</td><td class="num">${fmt(a.completed)}</td><td class="num">${a.conversion}%</td><td class="num">${a.share_instant}%</td><td class="num">${a.median_time_to_money}</td></tr>`; }).join("");
+  $("xdec").innerHTML = `<b>p-value ${x.p_value}</b> · Decision: <b>${x.decision}</b>`;
+  $("mname").textContent = mig.change;
+  $("mshadow").innerHTML = mig.shadow.map(r => `<tr><td>${esc(r.route)}</td><td class="num">${fmt(r.requests)}</td><td class="num">${r.success_rate}%</td>
+    <td class="num">${r.median_time_to_money}</td><td class="num">${r.p95_time_to_money}</td></tr>`).join("");
+  $("mphases").innerHTML = mig.phases.map(p => `<tr><td>${p.phase}: ${esc(p.name)}</td><td class="num">${p.share}%</td><td>${esc(p.rule)}</td></tr>`).join("");
+  $("mdec").innerHTML = `<b>Decision:</b> ${esc(mig.decision)}. ${esc(mig.why)}`;
+  $("reasons").innerHTML = m.failure_reasons.map(r => `<tr><td>${r.reason}</td>
+    <td><span class="pill ${r.kind === "payment_failure" ? "bad" : "warn"}">${r.kind === "payment_failure" ? "payment failure" : "our check"}</span></td>
+    <td class="num">${r.count}</td><td>${esc(r.meaning)}</td></tr>`).join("");
+  $("audit").textContent = au.ok ? `intact (${fmt(au.events)} events)` : `BROKEN at event ${au.broken_at}`;
+}
+async function ex(id) {
+  const [x, iso] = await Promise.all([get(`/v1/payments/${id}/explain`), get(`/v1/payments/${id}/iso20022`)]);
+  $("explain").innerHTML = `<b>${id}</b> · ${x.payment.direction} · ${x.payment.status} · ${x.payment.country}
+    <ol class="steps">${x.steps.map(s => `<li>${esc(s.text)} <span class="muted">(event ${s.event})</span></li>`).join("")}</ol>
+    ${x.suggested_next_step ? `<p><b>Next step:</b> ${esc(x.suggested_next_step)}</p>` : ""}
+    <details><summary>ISO 20022 view</summary><pre>${esc(JSON.stringify(iso, null, 2))}</pre></details>`;
+  $("explainbox").scrollIntoView({behavior: "smooth"});
+}
+async function approve(id) {
+  await fetch(`/v1/payments/${id}/approve?approver=demo-reviewer`, {method: "POST"});
+  await load(); ex(id);
+}
+async function resolve(id) {
+  const resolution = prompt("Resolution reason (required):", "Matched to bank trace; ledger corrected");
+  if (!resolution) return;
+  await fetch(`/v1/reconciliation/cases/${id}/resolve`, {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({owner: "demo-analyst", resolution})});
+  load();
+}
+load().then(() => { const h = location.hash.match(/explain=(pay_\w+)/); if (h) ex(h[1]); });
+</script>
+</body></html>

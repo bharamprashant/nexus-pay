@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en"><head>{{HEAD}}<title>Nexus Pay: product</title></head>
+<body>
+<header>
+  <h1>Product</h1>
+  <p>The product owner's view: the problem, how success is measured, what we build next and why, how two teams stay aligned, and the rules we must meet.</p>
+  {{NAV}}
+</header>
+<main>
+  <section><h2>Problem brief</h2><div id="brief"></div></section>
+  <section><h2>Metric tree</h2><p class="sub">One goal for both teams; input metrics with owners; guardrails we never trade away. Values are live from the simulation.</p><div id="tree"></div></section>
+  <section><h2>Roadmap</h2><p class="sub">Each item is tied to the metric it should move, an owning team and the trade-off made.</p>
+    <table><thead><tr><th>When</th><th>Item</th><th>Metric</th><th>Team</th><th>Trade-off</th></tr></thead><tbody id="roadmap"></tbody></table></section>
+  <section><h2>Two teams, one vision</h2><table><thead><tr><th>Team</th><th>Owns</th><th>Measures</th></tr></thead><tbody id="teams"></tbody></table><h3>How they stay aligned</h3><ul id="align"></ul></section>
+  <section><h2>Decision log</h2><p class="sub">From finding to decision to result, using the data on the Operations page.</p>
+    <table><thead><tr><th>Finding</th><th>Decision</th><th>Expected</th><th>Result</th></tr></thead><tbody id="decisions"></tbody></table></section>
+  <section><h2>Compliance register</h2><p class="sub">Rules that shape the product, what each means for it, and who owns it. Dates are from public sources; how each rule applies to a real firm needs Legal's confirmation.</p>
+    <table><thead><tr><th>Rule</th><th>What it requires</th><th>Product impact</th><th>Owner</th><th>Status</th></tr></thead><tbody id="comp"></tbody></table></section>
+  <section><h2>Release notes</h2><div id="rel"></div></section>
+</main>
+<script>
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const $ = id => document.getElementById(id);
+fetch("/v1/product").then(r => r.json()).then(p => {
+  const b = p.brief;
+  $("brief").innerHTML = `<p><b>Customer:</b> ${esc(b.customer)}</p><p><b>Problem:</b> ${esc(b.problem)}</p>
+    <p><b>Evidence:</b></p><ul>${b.evidence.map(e => `<li>${esc(e)}</li>`).join("")}</ul><p><b>Goal:</b> ${esc(b.goal)}</p>
+    <p><b>Not doing, and why:</b></p><ul>${b.not_doing.map(e => `<li>${esc(e)}</li>`).join("")}</ul>`;
+  const t = p.metric_tree;
+  $("tree").innerHTML = `<div class="tile" style="margin-bottom:12px"><b>${t.north_star.value}%</b><span><strong>North star: ${esc(t.north_star.name)}.</strong> ${esc(t.north_star.definition)}</span></div>
+    <div class="tiles">${t.inputs.map(i => `<div class="tile"><b style="font-size:20px">${esc(i.value)}</b><span>${esc(i.name)}<br><i>${esc(i.owner)}</i></span></div>`).join("")}</div>
+    <p class="muted"><b>Guardrails:</b> ${t.guardrails.map(esc).join(" · ")}</p>`;
+  $("roadmap").innerHTML = p.roadmap.map(r => `<tr><td><span class="pill ${r.when === "Now" ? "ok" : r.when === "Next" ? "warn" : ""}">${r.when}</span></td>
+    <td>${esc(r.item)}</td><td>${esc(r.metric)}</td><td>${esc(r.team)}</td><td class="muted">${esc(r.tradeoff)}</td></tr>`).join("");
+  $("teams").innerHTML = p.teams.map(t => `<tr><td><b>${esc(t.team)}</b></td><td>${esc(t.owns)}</td><td>${esc(t.measures)}</td></tr>`).join("");
+  $("align").innerHTML = p.alignment.map(a => `<li>${esc(a)}</li>`).join("");
+  $("decisions").innerHTML = p.decisions.map(d => `<tr><td>${esc(d.finding)}</td><td>${esc(d.decision)}</td><td class="muted">${esc(d.expected)}</td><td>${esc(d.result)}</td></tr>`).join("");
+  $("comp").innerHTML = p.compliance.map(c => `<tr><td><b>${esc(c.rule)}</b></td><td>${esc(c.what)}</td><td>${esc(c.product_impact)}</td><td>${esc(c.owner)}</td><td class="muted">${esc(c.status)}</td></tr>`).join("");
+  $("rel").innerHTML = p.releases.map(r => `<h3>Version ${r.version}</h3><ul>${r.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>`).join("");
+});
+</script>
+</body></html>

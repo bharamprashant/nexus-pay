@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en"><head>{{HEAD}}<title>Nexus Pay: customer app</title>
+<style>
+  .phone{max-width:430px} .opt{display:flex;justify-content:space-between;align-items:center;border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin:6px 0;cursor:pointer}
+  .opt.sel{border-color:var(--navy);box-shadow:0 0 0 2px #dfe6f3} .opt small{color:var(--muted)}
+  .track{display:flex;gap:6px;margin:10px 0}.track div{flex:1;text-align:center;font-size:12px;padding:6px;border-radius:6px;background:#eef1f4;color:var(--muted)}
+  .track div.done{background:var(--navy);color:#fff}
+  .msg{border-radius:8px;padding:10px 12px;margin-top:10px;font-size:14px}
+</style></head>
+<body>
+<header>
+  <h1>Customer app</h1>
+  <p>What a customer sees when moving money. Pick a customer, then deposit, withdraw or link a bank account. The demo date is Friday 22 January 2027, 10:00.</p>
+  {{NAV}}
+</header>
+<main>
+  <section>
+    <label for="country">Country</label>
+    <select id="country"><option value="SE">Sweden</option><option value="NO">Norway</option><option value="DK">Denmark</option><option value="FI">Finland</option><option value="DE">Germany</option></select>
+    <label for="cust">Customer</label>
+    <select id="cust"></select>
+    <p class="muted" id="cinfo"></p>
+  </section>
+
+  <div class="grid2">
+    <section class="phone">
+      <h2>Deposit</h2>
+      <p class="sub">Fastest methods first, with the arrival time shown before you pay.</p>
+      <div id="dopts"></div>
+      <label for="damt">Amount</label><input id="damt" type="number" min="1" value="1000">
+      <div style="margin-top:12px"><button id="dgo">Deposit</button></div>
+      <div id="dres"></div>
+    </section>
+
+    <section class="phone">
+      <h2>Withdraw</h2>
+      <p class="sub">Only to a verified account in your own name. The account holder's name is checked before sending.</p>
+      <p id="cash" class="muted"></p>
+      <label for="wacct">To account</label><select id="wacct"></select>
+      <label for="wname">Account holder's name</label><input id="wname" style="width:100%">
+      <label for="wrail">Method</label><select id="wrail"></select>
+      <label for="wamt">Amount</label><input id="wamt" type="number" min="1" value="500">
+      <div style="margin-top:12px"><button id="wgo">Withdraw</button></div>
+      <div id="wres"></div>
+    </section>
+  </div>
+
+  <section class="phone">
+    <h2>Add a bank account</h2>
+    <p class="sub">Verified by Autogiro (Sweden, about two banking days) or by a small test payment (about one banking day). It must be in your own name.</p>
+    <label for="lnum">Account number</label><input id="lnum" style="width:100%" placeholder="SE45 5000 0000 0583 9825 7466">
+    <label for="lholder">Account holder</label><input id="lholder" style="width:100%">
+    <label for="lmethod">Verify by</label><select id="lmethod"><option value="autogiro">Autogiro (Sweden)</option><option value="test_payment">Test payment</option></select>
+    <div style="margin-top:12px"><button id="lgo">Add account</button> <button class="ghost" id="lff" title="Demo only: move the clock forward 5 days">Fast-forward 5 days</button></div>
+    <div id="lres"></div>
+  </section>
+  <footer>Synthetic customers. Payment outcomes are simulated, including occasional failures, so you can see the messages customers get.</footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const get = u => fetch(u).then(r => r.json());
+const post = (u, b) => fetch(u, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(b)}).then(async r => ({ok: r.ok, body: await r.json()}));
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+let C = null, D = null;
+
+function status(s) {
+  const cls = s.status === "completed" ? "ok" : s.status === "held_for_approval" ? "warn" : "bad";
+  return `<div class="track">${s.steps.map((t, i) => `<div class="${s.status !== "failed" && s.status !== "returned" && i <= s.stage ? "done" : ""}">${t}</div>`).join("")}</div>
+    <div class="msg ${cls}">${esc(s.message)}</div><p class="muted">${esc(s.method)} · ${s.amount.toLocaleString("en-GB")} ${s.currency} · <a href="/ops#explain=${s.payment_id}">how this was handled</a></p>`;
+}
+async function loadCustomers() {
+  const list = await get(`/v1/customers?country=${$("country").value}&limit=40`);
+  $("cust").innerHTML = list.map(c => `<option value="${c.id}">${esc(c.name)} · ${c.account_type}</option>`).join("");
+  await loadCustomer();
+}
+async function loadCustomer() {
+  const id = $("cust").value;
+  const [c, d, w] = await Promise.all([get(`/v1/customers/${id}`), get(`/v1/customers/${id}/deposit-options`), get(`/v1/customers/${id}/withdrawal-options`)]);
+  C = c;
+  $("cinfo").textContent = `${c.name} · ${c.account_type} account · ${c.accounts.length} linked bank account(s)`;
+  $("dopts").innerHTML = d.map((o, i) => `<div class="opt ${i === 0 ? "sel" : ""}" data-r="${o.rail}"><div><b>${esc(o.name)}</b><br><small>${esc(o.note)}</small></div>
+    <div style="text-align:right"><span class="pill ${o.instant ? "ok" : "warn"}">${o.instant ? "instant" : "standard"}</span><br><small>Arrives ${esc(o.arrives)}</small></div></div>`).join("");
+  D = d[0] && d[0].rail;
+  document.querySelectorAll(".opt").forEach(el => el.onclick = () => { document.querySelectorAll(".opt").forEach(x => x.classList.remove("sel")); el.classList.add("sel"); D = el.dataset.r; });
+  $("cash").textContent = `Available to withdraw: ${w.available_cash.toLocaleString("en-GB")} ${w.currency} (settled cash only). Above ${w.approval_limit.toLocaleString("en-GB")} ${w.currency} a second person approves.`;
+  $("wacct").innerHTML = w.accounts.map(a => `<option value="${a.ref}" ${a.status !== "verified" ? "disabled" : ""}>${esc(a.number)} · ${esc(a.holder)} · ${a.status}</option>`).join("");
+  $("wname").value = c.name;
+  $("wrail").innerHTML = w.methods.map(m => `<option value="${m.rail}">${esc(m.name)} · arrives ${esc(m.arrives)}</option>`).join("");
+  $("lholder").value = c.name;
+  $("lmethod").value = c.country === "SE" ? "autogiro" : "test_payment";
+  ["dres", "wres", "lres"].forEach(x => $(x).innerHTML = "");
+}
+$("country").onchange = loadCustomers; $("cust").onchange = loadCustomer;
+$("dgo").onclick = async () => {
+  const r = await post("/v1/deposits", {customer_id: C.id, rail: D, amount: +$("damt").value});
+  $("dres").innerHTML = r.ok ? status(r.body) : `<div class="msg bad">${esc(JSON.stringify(r.body.detail))}</div>`;
+  const w = await get(`/v1/customers/${C.id}/withdrawal-options`);
+  $("cash").textContent = `Available to withdraw: ${w.available_cash.toLocaleString("en-GB")} ${w.currency} (settled cash only).`;
+};
+$("wgo").onclick = async () => {
+  const r = await post("/v1/withdrawals", {customer_id: C.id, rail: $("wrail").value, amount: +$("wamt").value, account_ref: $("wacct").value, payee_name: $("wname").value});
+  $("wres").innerHTML = r.ok ? status(r.body) : `<div class="msg bad">${esc(JSON.stringify(r.body.detail))}</div>`;
+};
+$("lgo").onclick = async () => {
+  const r = await post("/v1/accounts/link", {customer_id: C.id, account_number: $("lnum").value || "SE4550000000058398257466", holder: $("lholder").value, method: $("lmethod").value});
+  $("lres").innerHTML = `<div class="msg ${r.ok ? "warn" : "bad"}">${esc(r.ok ? r.body.message : r.body.detail)}</div>`;
+  if (r.ok) loadCustomerAccounts();
+};
+$("lff").onclick = async () => {
+  const done = await fetch("/v1/accounts/verify-due?days_ahead=5", {method: "POST"}).then(r => r.json());
+  const mine = done.filter(d => d.customer === C.id);
+  $("lres").innerHTML = `<div class="msg ${mine.some(m => m.status === "rejected") ? "bad" : "ok"}">${mine.length ? mine.map(m => `${m.account}: ${m.status === "verified" ? "verified, you can now withdraw to it" : "rejected, the account is not in your name"}`).join("<br>") : "No verifications were due for this customer."}</div>`;
+  loadCustomerAccounts();
+};
+async function loadCustomerAccounts() {
+  const w = await get(`/v1/customers/${C.id}/withdrawal-options`);
+  $("wacct").innerHTML = w.accounts.map(a => `<option value="${a.ref}" ${a.status !== "verified" ? "disabled" : ""}>${esc(a.number)} · ${esc(a.holder)} · ${a.status}</option>`).join("");
+}
+loadCustomers();
+</script>
+</body></html>

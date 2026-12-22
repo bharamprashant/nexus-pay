@@ -1,5 +1,7 @@
 # Nexus Pay
 
+[![ci](https://github.com/bharamprashant/nexus-pay/actions/workflows/ci.yml/badge.svg)](https://github.com/bharamprashant/nexus-pay/actions/workflows/ci.yml)
+
 **Live demo:** https://nexus-pay-gwjf.onrender.com (free server: the first load can take about 50 seconds) · API docs at /docs
 
 A deposits and withdrawals simulator for a Nordic investment platform. It shows how money gets into and out of a savings account across Swedish and German payment methods, and how to keep that safe: no payment to the wrong account, no customer paid twice, and books that match the bank every day.
@@ -20,6 +22,16 @@ All customers, accounts and payments are synthetic. Scheme timings follow public
 | Metrics | Success rate and median time to money per method and country; failure reasons split into rail failures and our own safety checks |
 | Experiments | A/B test on the Swedish deposit page (Swish shown first), stable 50/50 split by customer ID, conversion, instant share, time to money and a two-proportion z-test with a roll-out decision |
 | Partner health | Technical success over each method's last 50 attempts, marked ok, degraded or alert for the on-call team |
+| Customer app | Deposit with the fastest method first and the arrival time shown before paying; withdraw to verified own accounts; link a bank account (Autogiro or test payment); plain-language status and failure messages |
+| Account types | ISK, pension (no withdrawals), child (guardian approval), company |
+| Savings plans | Monthly Autogiro / SEPA Direct Debit with one retry on the next banking day after a failed debit; disputed debits returned and reversed |
+| Limits and fraud signals | Daily withdrawal limit; review when the bank account was added in the last 7 days |
+| Bank holidays | Per-country calendars for Sweden, Norway, Denmark and euro (TARGET) |
+| Migration | Shadow run of Swedish withdrawals on instant vs standard transfer, then phased switch with go/no-go rules |
+| Incidents and SLAs | Degraded partners open incidents with drafted internal and partner updates; service levels per method |
+| Reconciliation cases | Every break becomes a case with a suggested action, an owner and a required resolution reason |
+| Product pack | Problem brief, metric tree, roadmap with trade-offs, two-team set-up, decision log, compliance register, release notes |
+| ISO 20022 view | Each payment shown as a simplified pain.001 message with masked accounts |
 | Audit trail | Every step is an event in a hash-chained log; editing any past event breaks the chain |
 | Explanations | A plain-language account of any payment, built only from its logged events, each step citing its event number |
 
@@ -27,8 +39,8 @@ All customers, accounts and payments are synthetic. Scheme timings follow public
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q                                   # 24 tests
-uvicorn nexuspay.app:app --reload           # dashboard at http://localhost:8000, API docs at /docs
+pytest -q                                   # 44 tests
+uvicorn nexuspay.app:app --reload           # http://localhost:8000: overview, /app, /ops, /product, /architecture, API docs at /docs
 ```
 
 ## API
@@ -56,7 +68,7 @@ uvicorn nexuspay.app:app --reload           # dashboard at http://localhost:8000
 
 ## Not in scope yet
 
-Real bank or PSP connections, persistent storage, authentication, ISO 20022 message formats, fraud scoring, and real experiment data (the A/B effect is an assumption, to show the method).
+Real bank or provider connections, persistent storage, sign-in, full ISO 20022 schemas, and real experiment data (the A/B effect and failure rates are assumptions, to show the method). Regulatory dates are from public sources; how each rule applies to a real firm needs Legal's confirmation.
 
 ## Author
 
