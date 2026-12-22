@@ -19,6 +19,27 @@ from .rails import RAILS
 
 app = FastAPI(title="Nexus Pay", version=__version__,
               description="Deposits and withdrawals for a Nordic investment platform. Synthetic data only.")
+WRITES: dict[str, list[float]] = {}
+WRITE_LIMIT = 60                     # write requests per client per minute on the public demo
+
+
+@app.middleware("http")
+async def limit_writes(request, call_next):
+    import time
+    from fastapi.responses import JSONResponse
+    if request.method == "POST":
+        ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0].strip()
+        now = time.time()
+        hits = [t for t in WRITES.get(ip, []) if now - t < 60]
+        if len(hits) >= WRITE_LIMIT:
+            return JSONResponse({"detail": "Too many requests; please wait a minute."}, status_code=429)
+        WRITES[ip] = hits + [now]
+        if len(WRITES) > 5000:
+            WRITES.clear()
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return response
 STATE = {"engine": None}
 LOCK = threading.Lock()
 NOW = datetime(2027, 1, 22, 10, 0)          # the demo's "today", just after the simulated period
@@ -257,7 +278,16 @@ def _page(name: str) -> str:
     nav = (PAGES / "_nav.html").read_text().replace(f'data-p="{name}"', 'class="on"')
     return ((PAGES / f"{name}.html").read_text().replace("{{VERSION}}", __version__).replace("{{NAV}}", nav)
             .replace("{{HEAD}}", '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-                                 '<link rel="stylesheet" href="/style.css">'))
+                                 '<link rel="stylesheet" href="/style.css"><link rel="icon" href="/favicon.svg" type="image/svg+xml">'))
+
+
+@app.get("/favicon.svg")
+@app.get("/favicon.ico")
+def favicon():
+    from fastapi.responses import Response
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#1f3864"/>'
+           '<path d="M9 22V10l14 12V10" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+    return Response(svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/style.css")

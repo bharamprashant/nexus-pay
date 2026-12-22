@@ -87,6 +87,9 @@ COMPLIANCE = [
 ]
 
 RELEASES = [
+    {"version": "1.1.0", "notes": ["Experiment design: sample size, progress, guardrails and stop rule",
+                                   "Review after repeated blocked withdrawal attempts (account probing)",
+                                   "Rate limit on write requests; security headers; favicon; 60-second tour"]},
     {"version": "1.0.0", "notes": ["Customer app: deposit, withdraw, link a bank account, payment status",
                                    "Bank-holiday calendars per country; account types (ISK, pension, child, company)",
                                    "Savings plans on direct debit with one retry; returned payments",

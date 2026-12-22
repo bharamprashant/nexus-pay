@@ -57,7 +57,8 @@ CUSTOMER_TEXT = {   # what the customer sees, in plain words with a next step
 HOLD_TEXT = {"over_limit": "amount over the limit", "close_name_match": "the name was only a close match",
              "rapid_in_out": "most of a fresh deposit is leaving within 24 hours, a common money-mule pattern",
              "guardian_approval": "this is a child's account, so a guardian must approve",
-             "new_bank_account": "the bank account was added less than 7 days ago, a common account-takeover pattern"}
+             "new_bank_account": "the bank account was added less than 7 days ago, a common account-takeover pattern",
+             "repeated_failed_attempts": "three or more blocked withdrawal attempts in 24 hours, a sign someone may be probing the account"}
 
 
 def reconcile(e: Engine) -> dict:
@@ -283,7 +284,21 @@ def experiment(e: Engine) -> dict:
             p_value = round(2 * (1 - 0.5 * (1 + erf(abs(z) / sqrt(2)))), 4)
     decision = ("Roll out B" if p_value is not None and p_value < 0.05 and b["conversion"] > a["conversion"]
                 else "Keep testing" if p_value is not None else "Not enough data")
-    return {"name": "Swish first on the Swedish deposit page", "hypothesis":
+    base = (a["completed"] / a["visits"]) if a["visits"] else 0.87
+    mde = 0.03                                   # smallest lift worth acting on: 3 percentage points
+    pbar = base + mde / 2
+    n_per_arm = int(((1.96 * sqrt(2 * pbar * (1 - pbar)) + 0.84 * sqrt(base * (1 - base) + (base + mde) * (1 - base - mde))) ** 2) / mde ** 2) + 1
+    design = {"primary_metric": "Completed deposits per deposit-page visit",
+              "minimum_detectable_effect": "+3 percentage points", "significance": "5% (two-sided)", "power": "80%",
+              "sample_needed_per_arm": n_per_arm,
+              "sample_so_far_per_arm": min(a["visits"], b["visits"]),
+              "progress": round(100 * min(a["visits"], b["visits"]) / n_per_arm, 1),
+              "guardrails": ["Deposit failure rate must not rise", "Support contacts per 1,000 visits must not rise",
+                             "No drop in deposits by other methods for customers without Swish"],
+              "stop_rule": "Decide only when the planned sample is reached; stop early only if a guardrail is breached."}
+    if design["sample_so_far_per_arm"] < n_per_arm and decision == "Roll out B":
+        decision = "Promising, but wait for the planned sample"
+    return {"design": design, "name": "Swish first on the Swedish deposit page", "hypothesis":
             "Showing the fastest method first lifts completed deposits and cuts time to money.",
             "assignment": "by customer ID (stable 50/50 split)", "arms": arms, "p_value": p_value, "decision": decision,
             "note": "Synthetic data with an assumed effect, to show the method, not a real result."}

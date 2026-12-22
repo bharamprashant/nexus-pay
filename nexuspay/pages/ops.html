@@ -48,6 +48,7 @@
     <p class="sub" id="xhyp"></p>
     <table><thead><tr><th>Arm</th><th class="num">Visits</th><th class="num">Completed</th><th class="num">Conversion</th><th class="num">Instant share</th><th class="num">Median time to money</th></tr></thead><tbody id="xarms"></tbody></table>
     <p id="xdec"></p>
+    <div id="xdesign" class="muted"></div>
   </section>
 
   <section>
@@ -109,13 +110,18 @@ async function load() {
     <td>${c.status === "open" ? `<button class="ghost" onclick="resolve('${c.id}')">Resolve</button>` : `<span class="pill ok">resolved</span> <span class="muted">${esc(c.owner)}: ${esc(c.resolution)}</span>`}</td></tr>`).join("");
   $("held").innerHTML = held.map(p => {
     const c = p.checks, why = p.amount > LIMIT[p.currency] ? "over the limit" : c.verification_of_payee === "close_match" ? "close name match"
-      : c.rapid_in_out ? "fast in-and-out (mule pattern)" : c.new_bank_account ? "bank account added in the last 7 days" : "guardian approval (child account)";
+      : c.rapid_in_out ? "fast in-and-out (mule pattern)" : c.new_bank_account ? "bank account added in the last 7 days" : c.repeated_failed_attempts ? "repeated blocked attempts" : "guardian approval (child account)";
     return `<tr><td><button class="link" onclick="ex('${p.id}')">${p.id}</button></td><td>${p.rail}</td><td class="num">${fmt(p.amount)} ${p.currency}</td>
       <td>${why}</td><td><button onclick="approve('${p.id}')">Approve</button></td></tr>`; }).join("") || `<tr><td colspan="5" class="muted">None waiting.</td></tr>`;
   $("xname").textContent = x.name; $("xhyp").textContent = `${x.hypothesis} Assignment ${x.assignment}. ${x.note}`;
   $("xarms").innerHTML = ["A", "B"].map(k => { const a = x.arms[k]; return `<tr><td>${k === "A" ? "A: current page" : "B: Swish first"}</td>
     <td class="num">${fmt(a.visits)}</td><td class="num">${fmt(a.completed)}</td><td class="num">${a.conversion}%</td><td class="num">${a.share_instant}%</td><td class="num">${a.median_time_to_money}</td></tr>`; }).join("");
   $("xdec").innerHTML = `<b>p-value ${x.p_value}</b> · Decision: <b>${x.decision}</b>`;
+  const d = x.design;
+  $("xdesign").innerHTML = `<b>Test design:</b> ${esc(d.primary_metric)}; detect ${esc(d.minimum_detectable_effect)} at ${esc(d.significance)} significance and ${esc(d.power)} power,
+    so ${fmt(d.sample_needed_per_arm)} visits per arm are needed. So far ${fmt(d.sample_so_far_per_arm)} (${d.progress}%).
+    <div class="bar" style="margin:6px 0"><i style="width:${Math.min(100, d.progress)}%"></i></div>
+    <b>Guardrails:</b> ${d.guardrails.map(esc).join("; ")}. <b>Stop rule:</b> ${esc(d.stop_rule)}`;
   $("mname").textContent = mig.change;
   $("mshadow").innerHTML = mig.shadow.map(r => `<tr><td>${esc(r.route)}</td><td class="num">${fmt(r.requests)}</td><td class="num">${r.success_rate}%</td>
     <td class="num">${r.median_time_to_money}</td><td class="num">${r.p95_time_to_money}</td></tr>`).join("");

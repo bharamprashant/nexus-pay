@@ -409,3 +409,35 @@ def test_api_pages_and_journeys():
     if case:
         r = cl.post(f"/v1/reconciliation/cases/{case[0]['id']}/resolve", json={"owner": "ana", "resolution": "Matched"})
         assert r.status_code == 200 and r.json()["status"] == "resolved"
+
+
+# ---------------------------------------------------------------- v1.1
+def test_repeated_blocked_attempts_send_next_withdrawal_to_review(monkeypatch):
+    no_failures(monkeypatch)
+    e, c = fresh(); c.settled = 10_000
+    for _ in range(3):
+        assert e.withdraw(c.id, "rix_inst", 100, "SE111", "Someone Else", MON_10).failure_reason == "payee_name_mismatch"
+    p = e.withdraw(c.id, "rix_inst", 100, "SE111", "Anna Karlsson", MON_10 + timedelta(hours=1))
+    assert p.status == "held_for_approval" and p.checks["repeated_failed_attempts"]
+    later = e.withdraw(c.id, "rix_inst", 100, "SE111", "Anna Karlsson", MON_10 + timedelta(days=2))
+    assert later.status == "completed"
+
+
+def test_experiment_has_design_and_waits_for_sample():
+    e = eng.Engine(7); simulate(e, 300, 10)
+    x = experiment(e)
+    d = x["design"]
+    assert d["sample_needed_per_arm"] > 1000 and d["guardrails"] and d["stop_rule"]
+    if d["sample_so_far_per_arm"] < d["sample_needed_per_arm"]:
+        assert x["decision"] != "Roll out B"
+
+
+def test_write_rate_limit_and_headers():
+    from nexuspay import app as appmod
+    appmod.WRITES.clear()
+    cl = TestClient(app)
+    r = cl.get("/favicon.svg")
+    assert r.status_code == 200 and r.headers["x-content-type-options"] == "nosniff"
+    codes = [cl.post("/v1/accounts/verify-due?days_ahead=0").status_code for _ in range(appmod.WRITE_LIMIT + 1)]
+    assert codes[-1] == 429 and set(codes[:-1]) == {200}
+    appmod.WRITES.clear()

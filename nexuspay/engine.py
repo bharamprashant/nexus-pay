@@ -21,6 +21,7 @@ RAPID_WINDOW = timedelta(hours=24)   # deposit then near-full withdrawal inside 
 RAPID_SHARE = 0.8
 DAILY_LIMIT = {"SEK": 250_000, "EUR": 25_000, "NOK": 250_000, "DKK": 180_000}   # per customer per day
 NEW_ACCOUNT_DAYS = 7                 # withdrawals to a bank account linked this recently get a second look
+FAILED_ATTEMPTS_REVIEW = 3          # this many blocked withdrawal attempts in 24 hours sends the next one to review
 ACCOUNT_TYPES = ("standard", "isk", "pension", "child", "company")
 
 
@@ -299,13 +300,19 @@ class Engine:
         c.settled -= p.amount                      # reserve funds so they cannot be withdrawn twice
         new_acct = bool(acct.added_at and at - acct.added_at < timedelta(days=NEW_ACCOUNT_DAYS))
         p.checks["new_bank_account"] = new_acct
+        recent_fails = sum(1 for x in self.payments.values()
+                           if x.customer_id == c.id and x.direction == "withdrawal" and x.status == "failed"
+                           and x.failure_reason in ("payee_name_mismatch", "account_not_owned_or_unverified")
+                           and at - datetime.fromisoformat(x.initiated_at) < timedelta(hours=24))
+        p.checks["repeated_failed_attempts"] = recent_fails >= FAILED_ATTEMPTS_REVIEW
         rapid = bool(c.last_deposit_at and at - c.last_deposit_at < RAPID_WINDOW
                      and p.amount >= RAPID_SHARE * c.last_deposit_amount and p.amount > APPROVAL_LIMIT[p.currency] / 10)
         p.checks["rapid_in_out"] = rapid
         reason = ("over_limit" if p.amount > APPROVAL_LIMIT[p.currency] else
                   "close_name_match" if vop == "close_match" else "rapid_in_out" if rapid else
                   "guardian_approval" if c.account_type == "child" else
-                  "new_bank_account" if new_acct else None)
+                  "new_bank_account" if new_acct else
+                  "repeated_failed_attempts" if p.checks["repeated_failed_attempts"] else None)
         if reason:
             p.status = "held_for_approval"
             p.checks["needs_approval"] = True
