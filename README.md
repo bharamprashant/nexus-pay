@@ -76,3 +76,5 @@ Real bank or provider connections, persistent storage, sign-in, full ISO 20022 s
 ## Author
 
 Prashant Bharam, product owner for payments in regulated fintech. Built as a public portfolio project. MIT licence.
+
+Portfolio, case studies and writing: [prashantbharam.com](https://prashantbharam.com) · [LinkedIn](https://www.linkedin.com/in/prashant-bharam)
